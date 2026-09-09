@@ -1,12 +1,27 @@
-# NFL Draft Training
+# NFL Draft Copilot
 
 > **Read `STATUS.md` first** — current state, next actions, and hard-won gotchas.
 
-Train for a Yahoo fantasy football draft: **league and date configured in `config.json`.**
+Two modes for a Yahoo fantasy football team: **league and date configured in `config.json`.**
 
 Optimize for **true team strength** — projected starting-lineup points under *this league's* scoring, plus depth and bye structure. Yahoo's letter grade is a 4%-weight telltale, not the target; it largely measures "did you follow Yahoo's rankings" and is roughly anti-correlated with the goal. A prior draft in a different league graded B+, which is the thing we're trying to beat on substance rather than on grade.
 
 **`config.json` is the source of truth.** If this document and config disagree, config wins.
+
+## Modes
+
+1. **Draft mode** — pre-draft valuation and the live-draft advisor. One-time,
+   used before the season starts. Everything from "The league" through
+   "Precedents" below (except where marked otherwise) is draft mode.
+2. **Season-management mode** — in-season weekly upkeep: lineup/injury/bye
+   checks and waiver-wire scanning, via the `manage-team` skill
+   (`.claude/skills/manage-team/SKILL.md`) and `weekly-check.mjs`. Runs
+   repeatedly, once the season is underway. See "Season-management mode"
+   near the end of this file.
+
+Shared across both: `config.json` as source of truth, player identity by
+Yahoo id (never display text), never faking missing data, and "must ask the
+manager first" for anything touching the real league.
 
 ## The league
 
@@ -78,6 +93,36 @@ A strategy is selected if it ranks top-2 by composite across the paired sweep **
 ## Draft night
 
 The manager clicks; I advise. The deliverable is a fast, readable recommendation each turn (top 3 + one line of reasoning each), backed by the precomputed playbook. Draft order is randomized shortly before start, so **the playbook must carry all 12 slots.**
+
+## Season-management mode
+
+Once the draft is done, the working mode shifts from "select a strategy" to
+"keep the drafted roster healthy." Full detail lives in
+`.claude/skills/manage-team/SKILL.md`; the summary:
+
+- `weekly-check.mjs` is the deliverable (parallel to `advise.mjs` on draft
+  night) — reads the live lineup and free-agent pool, cross-references
+  against the latest `data/rankings-<date>.json` by Yahoo player id, flags
+  bye/injury issues with a bench replacement, and surfaces waiver upgrades
+  where the VORP gap is real.
+- **Advisory only, same as draft night was manager-clicks-I-advise.** Never
+  submit an add/drop or lineup swap without the user explicitly confirming
+  first — this is "anything touching the real league" from the unattended-run
+  contract above, and it applies every week, not just on draft night.
+- **Known harness limitation**: the auto-mode safety classifier has hard-blocked
+  automated submission of these mutating actions even after explicit user
+  confirmation. Try once; if blocked, hand the user the direct
+  `addplayer?apid=<id>` URL or the manual lineup-swap steps rather than
+  retrying the same call.
+- Carries over from draft mode: identity by Yahoo id only, never fake missing
+  data (a free agent absent from the rankings file is `degradedFields`, not a
+  zero), `--dry-run`/`--from-cache` support.
+- Does not carry over: the queue invariant, on-clock budget, and determinism/
+  seeded-RNG rules are draft-clock-specific and don't apply once the draft is
+  over.
+- Rankings go stale in-season (new waiver names won't have a VORP yet) —
+  re-running `scrape-board.mjs` + `rank.mjs` periodically during the season is
+  a legitimate refresh now, not just a pre-draft step.
 
 ## Precedents
 

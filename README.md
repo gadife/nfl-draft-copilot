@@ -1,17 +1,40 @@
 # NFL Draft Copilot
 
-A draft-prep and live-draft-advisor toolkit for a Yahoo fantasy football snake
-draft. It exists because Yahoo's own draft grade mostly rewards "did you follow
-the crowd's rankings" rather than actual projected team strength — this
-optimizes for the latter.
+A Yahoo fantasy football copilot with two modes: **draft prep + live-draft
+advisor** for getting the best team on draft night, and **in-season team
+management** for keeping that team healthy and competitive every week after.
+It exists because Yahoo's own draft grade mostly rewards "did you follow the
+crowd's rankings" rather than actual projected team strength — this optimizes
+for the latter, in both modes.
 
 Built with [Claude Code](https://claude.com/claude-code) driving a real
 browser via the [chrome-devtools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)
-server, for a real 2026 draft. `STATUS.md` and `research/verification-log.md`
-are the actual working notes from that process, kept as-is because they're a
-more honest record than a cleaned-up writeup would be.
+server, for a real 2026 season. `STATUS.md` and `research/verification-log.md`
+are the actual working notes from the draft-prep process, kept as-is because
+they're a more honest record than a cleaned-up writeup would be.
 
-## What it does
+See `CLAUDE.md` for the full operating rules this was built under (identity
+handling, determinism, unattended-run boundaries — some mode-specific, some
+shared across both).
+
+## Setup
+
+Requires:
+- Node.js 20+ (zero npm dependencies — everything is plain ESM)
+- A Yahoo Fantasy account and an already-logged-in Chrome profile
+- The [chrome-devtools MCP CLI](https://github.com/ChromeDevTools/chrome-devtools-mcp)
+  on your `PATH` (or set `CHROME_DEVTOOLS_BIN` to its absolute path) — this is
+  what drives the browser for scraping, live drafting, and in-season checks
+
+Then `cp config.example.json config.json` and fill in your own league's `id`,
+`name`, and URLs under `league`, verifying the `scoring`/`roster` blocks
+against your league's Yahoo settings export. `config.json` is gitignored — it
+holds your real league ID, so it's never committed. Both modes read from it.
+
+## Mode 1: Draft
+
+Pre-draft valuation and a live-draft advisor, used once, before the season
+starts.
 
 - **Exact league scoring** (`lib/scoring.mjs`) — computed from box-score
   components and cross-checked against Yahoo's own scored numbers, not
@@ -31,18 +54,6 @@ more honest record than a cleaned-up writeup would be.
 - **A draft-night advisor** (`advise.mjs`) — given the current board and your
   roster, prints ranked candidates with reasoning, in the one-shot,
   no-reasoning-on-the-clock shape a live draft actually needs.
-- **An in-season team manager** (`weekly-check.mjs`, the `manage-team` skill)
-  — run before each week's games: reads your live starting lineup and bench,
-  flags any starter on a bye or hurt with a position-matched bench
-  replacement, and cross-references your bench against the free-agent pool
-  by VORP for real upgrades. Advisory only — it never submits a roster move
-  without you saying to.
-
-See `CLAUDE.md` for the full operating rules this was built under (identity
-handling, determinism, unattended-run boundaries) and `STATUS.md` for the
-current state of a real in-progress draft prep.
-
-## The strategy, briefly
 
 The leading strategy (`vona-starter`) picks by: (1) how much a player is worth
 over the best one likely to survive to your *next* pick — not just raw value
@@ -53,26 +64,13 @@ zero-RB, hero-RB, ADP-only, etc.) across 1,800+ simulated paired drafts and 3
 live mock drafts, on the rule "best projected starting lineup, with zero
 illegal/degenerate rosters."
 
-## Setup
-
-Requires:
-- Node.js 20+ (zero npm dependencies — everything is plain ESM)
-- A Yahoo Fantasy account and an already-logged-in Chrome profile
-- The [chrome-devtools MCP CLI](https://github.com/ChromeDevTools/chrome-devtools-mcp)
-  on your `PATH` (or set `CHROME_DEVTOOLS_BIN` to its absolute path) — this is
-  what drives the browser for scraping and live drafting
-
-Then:
-1. `cp config.example.json config.json`, then fill in your own league's `id`,
-   `name`, and URLs under `league`, and verify the `scoring`/`roster` blocks
-   against your league's Yahoo settings export. `config.json` is gitignored —
-   it holds your real league ID, so it's never committed.
-2. `node scrape-board.mjs` — scrapes the full player pool for your league into
+Start with:
+1. `node scrape-board.mjs` — scrapes the full player pool for your league into
    `data/players-<date>.json`.
-3. `node rank.mjs` — scores and ranks it into `data/rankings-<date>.json` and
+2. `node rank.mjs` — scores and ranks it into `data/rankings-<date>.json` and
    a cheat-sheet report.
 
-## Workflow
+### Draft workflow
 
 | Command | Writes |
 |---|---|
@@ -84,17 +82,44 @@ Then:
 | `node calibrate.mjs --write` | fits the sim's opponent model into `config.json` |
 | `node mock.mjs --strategy <s> --run-id <id>` | `mocks/<id>-<s>/report.md` — drives a live mock draft |
 | `node advise.mjs --avail … --roster … --pick N --next M` | prints ranked draft-night candidates |
+
+## Mode 2: Season management
+
+Keeps the drafted team in shape week to week, once the season is underway.
+This mode is read-only/advisory by design — it never submits a roster move
+without you explicitly saying to.
+
+- **`weekly-check.mjs`** (wrapped by the `manage-team` skill, see
+  `.claude/skills/manage-team/`) — run before each week's games: reads your
+  live starting lineup and bench, flags any starter on a bye or hurt with a
+  position-matched bench replacement, and cross-references your bench
+  against the free-agent pool by VORP for real upgrades.
+- **`check-lineup.mjs`** / **`check-fa.mjs`** — the lower-level read-only
+  scrapes `weekly-check.mjs` builds on, useful standalone for a quick look.
+
+Ask for it directly (e.g. "check my team", "is my lineup set for Sunday") or
+invoke the `manage-team` skill; it doesn't self-schedule, so pair it with
+`/loop` or a cron job before your weekly kickoff windows if you want it
+running unattended.
+
+### Season workflow
+
+| Command | Writes |
+|---|---|
 | `node check-lineup.mjs` / `node check-fa.mjs` | read-only: live starting lineup / free-agent pool |
-| `node weekly-check.mjs [--week N] [--from-cache]` | `reports/<date>-team-check.md` — in-season lineup + waiver check, advisory only |
+| `node weekly-check.mjs [--week N] [--from-cache]` | `reports/<date>-team-check.md` — lineup + waiver check, advisory only |
 
-All commands accept `--dry-run` / `--from-cache` where applicable.
+## Shared
 
-## Tests
+All commands in both modes accept `--dry-run` / `--from-cache` where
+applicable.
+
+### Tests
 
 ```
 node --test lib/*.test.mjs
 ```
 
-## License
+### License
 
 MIT — see `LICENSE`.
