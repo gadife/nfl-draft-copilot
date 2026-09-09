@@ -31,6 +31,12 @@ more honest record than a cleaned-up writeup would be.
 - **A draft-night advisor** (`advise.mjs`) — given the current board and your
   roster, prints ranked candidates with reasoning, in the one-shot,
   no-reasoning-on-the-clock shape a live draft actually needs.
+- **An in-season team manager** (`weekly-check.mjs`, the `manage-team` skill)
+  — run before each week's games: reads your live starting lineup and bench,
+  flags any starter on a bye or hurt with a position-matched bench
+  replacement, and cross-references your bench against the free-agent pool
+  by VORP for real upgrades. Advisory only — it never submits a roster move
+  without you saying to.
 
 See `CLAUDE.md` for the full operating rules this was built under (identity
 handling, determinism, unattended-run boundaries) and `STATUS.md` for the
@@ -78,6 +84,8 @@ Then:
 | `node calibrate.mjs --write` | fits the sim's opponent model into `config.json` |
 | `node mock.mjs --strategy <s> --run-id <id>` | `mocks/<id>-<s>/report.md` — drives a live mock draft |
 | `node advise.mjs --avail … --roster … --pick N --next M` | prints ranked draft-night candidates |
+| `node check-lineup.mjs` / `node check-fa.mjs` | read-only: live starting lineup / free-agent pool |
+| `node weekly-check.mjs [--week N] [--from-cache]` | `reports/<date>-team-check.md` — in-season lineup + waiver check, advisory only |
 
 All commands accept `--dry-run` / `--from-cache` where applicable.
 

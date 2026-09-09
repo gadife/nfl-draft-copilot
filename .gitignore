@@ -11,6 +11,8 @@ data/players-*.json
 data/rankings-*.json
 data/draft-snap.txt
 data/autopick-snap-*.txt
+data/live-state.json
+data/team-check-latest.json
 mocks/
 sims/
 reports/

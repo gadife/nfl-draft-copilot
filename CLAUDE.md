@@ -39,6 +39,8 @@ These are hard rules. The first three each come from a specific failure on 2026-
 | `node calibrate.mjs --write` | fits the sim's opponent model into `config.json` |
 | `node mock.mjs --strategy <s>` | `mocks/<run>/report.md` |
 | `node advise.mjs --avail … --roster … --pick N --next M` | **the draft-night deliverable** — prints top candidates + wait-cost |
+| `node check-lineup.mjs` / `node check-fa.mjs` | read-only live scrapes: current starting lineup, free-agent pool |
+| `node weekly-check.mjs [--week N] [--from-cache]` | `reports/<date>-team-check.md` — **in-season deliverable** (`manage-team` skill): lineup injury/bye flags + waiver upgrades, advisory only |
 
 `playbook.mjs` is **not built yet** (see STATUS.md next actions). There is no
 separate `bakeoff.mjs` — `simulate.mjs` writes the bakeoff report.
