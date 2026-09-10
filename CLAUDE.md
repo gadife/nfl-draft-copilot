@@ -23,6 +23,12 @@ Shared across both: `config.json` as source of truth, player identity by
 Yahoo id (never display text), never faking missing data, and "must ask the
 manager first" for anything touching the real league.
 
+**Never hardcode the real league name or league ID in anything that gets
+committed or deployed** (skills, scripts, docs, static pages like
+`roster.html`/`site/index.html`) — `config.json` is gitignored specifically so
+those stay out of the repo; read them from config or a live scrape at runtime
+instead, and use a generic placeholder in anything static.
+
 ## The league
 
 12 teams · snake · half-PPR (0.5/reception) · fractional and negative points both ON · 1-minute pick clock.

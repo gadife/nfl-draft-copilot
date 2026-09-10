@@ -1,7 +1,7 @@
 ---
 name: manage-team
 description: |
-  In-season management for the ControlUp 2.0 fantasy team (config.json). Run
+  In-season management for the fantasy team configured in config.json. Run
   before each week's games to check starting-lineup health (injuries, byes),
   and scan free agents for upgrades over the weakest bench players. Use when
   the user asks to check their team/roster/lineup before games, asks "is my
@@ -77,11 +77,12 @@ first: anything touching the real league." Concretely:
    reason, the replacement's projection). Do not add/drop or swap a lineup
    slot on your own initiative, no matter how obvious it looks.
 2. Only after the user says to proceed (e.g. "do it", "add him"), attempt it.
-   For an add/drop, the target URL is
-   `https://football.fantasysports.yahoo.com/f1/600619/addplayer?apid=<id>`
-   (the report already includes the exact URL for any suggested add). For a
-   lineup swap, it's the `<select name="<playerId>">` dropdown on the team
-   page (same DOM the script reads).
+   For an add/drop, the target URL is `${config.league.url}/addplayer?apid=<id>`
+   (the report already includes the exact URL for any suggested add, built
+   from `config.json` — never hardcode the league id here or anywhere else
+   that gets committed). For a lineup swap, it's the
+   `<select name="<playerId>">` dropdown on the team page (same DOM the
+   script reads).
 3. **Known limitation, confirmed this season**: the harness's own auto-mode
    safety classifier has hard-blocked automated submission of these mutating
    actions before, even after explicit user confirmation, and retrying the
