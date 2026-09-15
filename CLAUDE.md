@@ -62,6 +62,9 @@ These are hard rules. The first three each come from a specific failure on 2026-
 | `node advise.mjs --avail … --roster … --pick N --next M` | **the draft-night deliverable** — prints top candidates + wait-cost |
 | `node check-lineup.mjs` / `node check-fa.mjs` | read-only live scrapes: current starting lineup, free-agent pool |
 | `node weekly-check.mjs [--week N] [--from-cache]` | `reports/<date>-team-check.md` — **in-season deliverable** (`manage-team` skill): lineup injury/bye flags + waiver upgrades, advisory only |
+| `node optimize-lineup.mjs [--week N] [--stream K,DEF]` | `reports/<date>-week<N>-optimize.md` — the start/sit half `weekly-check.mjs` omits: projection-optimal lineup, plus K/DEF streaming |
+| `node week-review.mjs [--week N]` | `reports/<date>-week<N>-review.md` — post-week result: actual vs projected, bench misses, league-wide scoring rank |
+| `./connect-chrome.sh` | nothing — binds the chrome-devtools daemon to the user's already-running, logged-in Chrome. Run before any browser-driven command |
 
 `playbook.mjs` is **not built yet** (see STATUS.md next actions). There is no
 separate `bakeoff.mjs` — `simulate.mjs` writes the bakeoff report.

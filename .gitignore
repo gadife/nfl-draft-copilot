@@ -13,6 +13,8 @@ data/draft-snap.txt
 data/autopick-snap-*.txt
 data/live-state.json
 data/team-check-latest.json
+data/week-review-*.json
+data/optimize-week*.json
 mocks/
 sims/
 reports/

@@ -26,6 +26,11 @@ Requires:
   on your `PATH` (or set `CHROME_DEVTOOLS_BIN` to its absolute path) — this is
   what drives the browser for scraping, live drafting, and in-season checks
 
+Run `./connect-chrome.sh` before the browser-driven commands. It binds the
+chrome-devtools daemon to your already-running Chrome so scrapes use your
+logged-in Yahoo session; see the comment at the top of the script for why
+`--autoConnect` is not enough.
+
 Then `cp config.example.json config.json` and fill in your own league's `id`,
 `name`, and URLs under `league`, verifying the `scoring`/`roster` blocks
 against your league's Yahoo settings export. `config.json` is gitignored — it
@@ -108,6 +113,8 @@ running unattended.
 |---|---|
 | `node check-lineup.mjs` / `node check-fa.mjs` | read-only: live starting lineup / free-agent pool |
 | `node weekly-check.mjs [--week N] [--from-cache]` | `reports/<date>-team-check.md` — lineup + waiver check, advisory only |
+| `node optimize-lineup.mjs [--week N] [--stream K,DEF]` | `reports/<date>-week<N>-optimize.md` — projection-optimal lineup + K/DEF streaming, advisory only |
+| `node week-review.mjs [--week N]` | `reports/<date>-week<N>-review.md` — post-week result: actual vs projected, points left on the bench, league-wide scoring |
 
 ## Shared
 
