@@ -31,8 +31,12 @@ This drives the logged-in Chrome tab (via `lib/cdp.mjs`, same mechanism as
 `check-lineup.mjs`/`check-fa.mjs`) to:
 - read the current week's starting lineup and bench, with each player's bye
   week, injury designation, and week projection
-- scan the free-agent pool (offense only — K/DEF streaming isn't covered,
-  say so if asked rather than guessing)
+- name start/sit swaps: the projection-optimal legal lineup vs. the one
+  currently set, reported when a healthy bench player beats an eligible
+  starter by `--startsit-min` (default 2) projected points
+- scan the free-agent pool **per position** at QB/RB/WR/TE, each sorted by
+  that week's projection (K/DEF streaming isn't covered here — point at
+  `optimize-lineup.mjs --stream K,DEF` rather than guessing)
 - cross-reference both against the latest `data/rankings-<date>.json` by
   Yahoo player id (never by display name — see "Player identity" in
   `CLAUDE.md`; the script reads `data-ys-playerid`/`apid` directly)
@@ -42,6 +46,12 @@ If you already ran it earlier today and just need to re-read the result
 (e.g. the user is asking a follow-up), use `node weekly-check.mjs --from-cache`
 to avoid re-hitting Yahoo. Re-run live (no flag) if it's a new day or the
 user reports something changed (a trade, a news update).
+
+If a section reports nothing and you want the fuller picture — the complete
+projection table, or K/DEF streaming — run
+`node optimize-lineup.mjs --week N --stream K,DEF`. It shares its scrapers and
+lineup solver with `weekly-check.mjs` (`lib/yahoo-scrape.mjs`), so the two
+never disagree about projections.
 
 **Data freshness:** the rankings file is from the pre-draft pipeline. If it's
 more than ~2 weeks old, waiver-wire names that emerged since (a breakout
@@ -61,8 +71,20 @@ content —
   week, with the suggested bench replacement (already position-matched and
   proj-sorted by the script). Questionable players are a "check before
   kickoff" note, not an automatic bench.
+- **Start/sit**: the points sitting on the bench. This is usually the
+  largest single number in the report and the easiest to act on, so lead with
+  it when it's non-trivial. A Questionable player who still outprojects the
+  incumbent is a real recommendation *plus* a check-before-kickoff caveat —
+  give both, and name what to do if he's downgraded.
 - **Waiver upgrades**: only surface ones with a real gap (the script already
-  filters to VORP delta > 5) — don't manufacture urgency over noise.
+  filters to VORP delta > 5) — don't manufacture urgency over noise. Note the
+  gate is **season VORP, not week projection**: a free agent can outproject a
+  bench player this week and still be the worse add. If you quote a week
+  projection to justify an add, you're using the wrong metric.
+- **Cross-check the "nothing to do" cases.** "No upgrades available" is only
+  worth saying if the scan had the coverage to support it — glance at the
+  per-position row counts in `data/team-check-latest.json` (`pools`) before
+  repeating it back to the user as a finding.
 
 If nothing needs attention, say that plainly and briefly. A quiet week is a
 valid outcome.
@@ -83,7 +105,20 @@ first: anything touching the real league." Concretely:
    that gets committed). For a lineup swap, it's the
    `<select name="<playerId>">` dropdown on the team page (same DOM the
    script reads).
-3. **Known limitation, confirmed this season**: the harness's own auto-mode
+3. **`check-lineup.mjs` hardcodes `?&week=1`** — it reports the *week 1*
+   lineup, which is frozen history, not the current week. It is not a valid
+   way to confirm a lineup change. Use `node optimize-lineup.mjs --week N
+   --stream '' --dry-run` (one page load, no writes) or re-run
+   `weekly-check.mjs` live instead.
+4. **Add/drop cannot be automated** (verified 2026-09-23): Yahoo's add/drop
+   confirm is a text-less JS trigger and a direct form POST carrying
+   stage/crumb/apid is accepted but never processed. `roster-move.mjs
+   --add/--drop` is a safe no-op, not a working path — hand the user the
+   `addplayer?apid=<id>` URL and let them click it. Always confirm afterward
+   by checking whether the added id is present AND the dropped id is gone,
+   never by reading a page banner ("Waiver Priority: 4th" is permanent sidebar
+   furniture, not a transaction result).
+5. **Known limitation, confirmed this season**: the harness's own auto-mode
    safety classifier has hard-blocked automated submission of these mutating
    actions before, even after explicit user confirmation, and retrying the
    identical call just reproduces the same block. Try once; if it's blocked,

@@ -1,8 +1,17 @@
-// In-season team check: current lineup health (injuries/byes) + waiver-wire
-// upgrade candidates, cross-referenced against the draft rankings model.
+// In-season team check: lineup health (injuries/byes), start/sit (bench
+// outprojecting a starter), and waiver-wire upgrade candidates, all
+// cross-referenced against the draft rankings model.
+//
 // Read-only — never submits a roster move. See CLAUDE.md: "Must ask the
 // manager first: anything touching the real league."
-import { ensureYahooPage, runJs, cd } from './lib/cdp.mjs';
+//
+// Scrapers and the lineup solver are shared with optimize-lineup.mjs via
+// lib/yahoo-scrape.mjs.
+import { ensureYahooPage } from './lib/cdp.mjs';
+import {
+  scrapeRoster, scrapePool, optimalLineup, pairSwaps,
+  OUT_STATUSES, WATCH_STATUSES,
+} from './lib/yahoo-scrape.mjs';
 import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import config from './config.json' with { type: 'json' };
 
@@ -14,12 +23,20 @@ const argVal = (flag, def = null) => {
 const weekOverride = argVal('--week');
 const fromCache = args.includes('--from-cache');
 const dryRun = args.includes('--dry-run');
+// Below this projected gain a start/sit swap is inside the noise floor of
+// Yahoo's own weekly projections, so it is not worth naming.
+const startSitMin = Number(argVal('--startsit-min', '2'));
 
-const teamId = 12; // matches check-lineup.mjs / find-team-id.mjs for this league
+const teamId = 12; // matches check-lineup.mjs / optimize-lineup.mjs for this league
 const today = new Date().toISOString().slice(0, 10);
 const cachePath = 'data/team-check-latest.json';
-const OUT_STATUSES = new Set(['Out', 'Doubtful', 'Injured Reserve', 'PUP', 'Suspended', 'NA']);
-const WATCH_STATUSES = new Set(['Questionable']);
+const CACHE_SCHEMA = 2;
+// Offense only. K/DEF streaming is intentionally out of scope here — it lives
+// in `optimize-lineup.mjs --stream K,DEF`, which compares against the
+// incumbent starter rather than the weakest bench player.
+const FA_POSITIONS = ['QB', 'RB', 'WR', 'TE'];
+const NEED = config.roster.starters.map(s => s.replace(/_/g, '/'));
+const FLEX = new Set(config.roster.flexEligible);
 
 function latestRankingsFile() {
   const files = readdirSync('data').filter(f => /^rankings-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort();
@@ -33,58 +50,25 @@ function loadRankings() {
   return { byId: new Map(data.players.map(p => [String(p.id), p])), path };
 }
 
-function fetchLive() {
+function fetchLive(week) {
   ensureYahooPage(config.league.url);
-  const lineupUrl = `${config.league.url}/${teamId}/team${weekOverride ? `?&week=${weekOverride}` : ''}`;
-  cd(['navigate_page', '--url', lineupUrl, '--timeout', '45000'], { timeout: 90_000 });
-  const lineup = runJs(`async () => {
-    const week = document.body.textContent.match(/Week\\s*(\\d+)/);
-    const rows = Array.from(document.querySelectorAll('table tr[data-pos]')).map(tr => {
-      const slot = tr.getAttribute('data-pos').replace(/_/g, '/');
-      const nameLink = tr.querySelector('a.name[data-ys-playerid]');
-      if (!nameLink) return null;
-      const id = nameLink.getAttribute('data-ys-playerid');
-      const name = nameLink.getAttribute('title') || nameLink.textContent.trim();
-      const statusEl = tr.querySelector('.ysf-player-status span[title]');
-      const status = statusEl ? statusEl.getAttribute('title') : null;
-      const tds = Array.from(tr.querySelectorAll('td'));
-      const bye = tds[3] ? parseInt(tds[3].textContent.trim(), 10) : null;
-      const proj = tds[5] ? parseFloat(tds[5].textContent.trim()) : null;
-      return { slot, id, name, status, bye, proj: Number.isFinite(proj) ? proj : null };
-    }).filter(Boolean);
-    return JSON.stringify({ week: week ? +week[1] : null, rows });
-  }`);
-
-  const faUrl = `${config.league.url}/players?status=A&pos=O&stat1=S_S_2026&sort=AR&sdir=1`;
-  cd(['navigate_page', '--url', faUrl, '--timeout', '45000'], { timeout: 90_000 });
-  const freeAgents = runJs(`async () => {
-    const rows = Array.from(document.querySelectorAll('table tr')).filter(tr => tr.querySelector('a.name[data-ys-playerid]'));
-    const out = rows.map(tr => {
-      const nameLink = tr.querySelector('a.name[data-ys-playerid]');
-      const id = nameLink.getAttribute('data-ys-playerid');
-      const name = nameLink.getAttribute('title') || nameLink.textContent.trim();
-      const statusEl = tr.querySelector('.ysf-player-status span[title]');
-      const status = statusEl ? statusEl.getAttribute('title') : null;
-      const posTeamText = tr.querySelector('.D-b .Fz-xxs')?.textContent.trim() || '';
-      const posMatch = posTeamText.match(/-\\s*(QB|RB|WR|TE|K|DEF)\\b/);
-      const addLink = tr.querySelector('a[href*="addplayer?apid="]');
-      return { id, name, status, pos: posMatch ? posMatch[1] : null, addPath: addLink ? addLink.getAttribute('href') : null };
-    });
-    return JSON.stringify(out);
-  }`);
-
-  const snapshot = { fetchedAt: new Date().toISOString(), lineup, freeAgents };
-  mkdirSync('data', { recursive: true });
-  writeFileSync(cachePath, JSON.stringify(snapshot, null, 2));
-  return snapshot;
+  const roster = scrapeRoster(config.league.url, teamId, week);
+  const resolvedWeek = week ?? roster.week;
+  const pools = {};
+  for (const pos of FA_POSITIONS) pools[pos] = scrapePool(config.league.url, pos, resolvedWeek);
+  return { schema: CACHE_SCHEMA, fetchedAt: new Date().toISOString(), week: resolvedWeek, roster, pools };
 }
 
 function loadSnapshot() {
   if (fromCache || dryRun) {
     if (!existsSync(cachePath)) throw new Error(`--from-cache/--dry-run requested but ${cachePath} does not exist yet — run once without it first`);
-    return JSON.parse(readFileSync(cachePath, 'utf8'));
+    const s = JSON.parse(readFileSync(cachePath, 'utf8'));
+    if (s.schema !== CACHE_SCHEMA) {
+      throw new Error(`${cachePath} is schema ${s.schema ?? 1}, this build needs ${CACHE_SCHEMA} — re-run live once (no --from-cache) to refresh it`);
+    }
+    return s;
   }
-  return fetchLive();
+  return fetchLive(weekOverride ? +weekOverride : null);
 }
 
 const { byId: rankById, path: rankingsPath } = loadRankings();
@@ -92,87 +76,143 @@ const degradedFields = [];
 if (!rankingsPath) degradedFields.push('rankings — no data/rankings-*.json found, VORP comparisons skipped');
 
 const snapshot = loadSnapshot();
-const week = weekOverride ? +weekOverride : snapshot.lineup.week;
-const lineup = snapshot.lineup.rows.map(r => ({ ...r, vorp: rankById.get(r.id)?.vorp ?? null, pos: rankById.get(r.id)?.pos ?? null }));
-const freeAgents = snapshot.freeAgents.map(r => ({ ...r, vorp: rankById.get(r.id)?.vorp ?? null }));
+const week = weekOverride ? +weekOverride : snapshot.week;
+
+// Position comes from the DOM first, rankings only as a fallback: a waiver add
+// that postdates the rankings file still needs to be slot-eligible.
+const enrich = r => ({
+  ...r,
+  pos: r.pos ?? rankById.get(String(r.id))?.pos ?? null,
+  vorp: rankById.get(String(r.id))?.vorp ?? null,
+});
+const lineup = (snapshot.roster.rows || []).filter(r => r.slot && r.slot !== 'IR').map(enrich);
+if (lineup.some(r => r.proj == null)) degradedFields.push('proj — missing for some roster rows');
 
 const starters = lineup.filter(r => r.slot !== 'BN');
 const bench = lineup.filter(r => r.slot === 'BN');
 
+const isOut = p => p.bye === week || OUT_STATUSES.has(p.status || '');
+
 // --- Lineup health: starters who need a swap this week vs. starters to monitor ---
-const flexEligible = new Set(config.roster.flexEligible);
 function eligibleReplacements(slot) {
   const wantPos = slot === 'W/R/T' ? null : slot;
   return bench.filter(b => {
-    if (OUT_STATUS(b)) return false;
+    if (isOut(b)) return false;
     if (wantPos) return b.pos === wantPos;
-    return b.pos && flexEligible.has(b.pos);
+    return b.pos && FLEX.has(b.pos);
   }).sort((a, b) => (b.proj ?? -Infinity) - (a.proj ?? -Infinity));
 }
-function OUT_STATUS(p) { return p.bye === week || OUT_STATUSES.has(p.status); }
 
 const swapNeeded = [];
 const watch = [];
 for (const s of starters) {
-  if (OUT_STATUS(s)) {
+  if (isOut(s)) {
     const reason = s.bye === week ? `bye week ${week}` : s.status;
     const [best] = eligibleReplacements(s.slot);
     swapNeeded.push({ slot: s.slot, out: s, reason, replacement: best ?? null });
-  } else if (WATCH_STATUSES.has(s.status)) {
+  } else if (WATCH_STATUSES.has(s.status || '')) {
     watch.push(s);
   }
 }
 
+// --- Start/sit: a healthy bench player outprojecting a healthy starter ---
+// The OUT/bye check above cannot see this: a Questionable-but-projected-high
+// bench player beating a healthy starter leaves points on the bench while
+// every starter still looks "fine".
+const startable = lineup.filter(r => r.proj != null && r.pos && !isOut(r));
+const { picked: best, degraded: solverDegraded } = optimalLineup(startable, NEED, FLEX);
+degradedFields.push(...solverDegraded);
+const { swaps } = pairSwaps(best, starters);
+const startSit = swaps.filter(s => s.out && s.gain != null && s.gain >= startSitMin);
+const currentProj = starters.reduce((s, r) => s + (r.proj ?? 0), 0);
+const bestProj = best.reduce((s, b) => s + (b.player.proj ?? 0), 0);
+
 // --- Waiver upgrades: weakest bench player per position vs. best available FA ---
-const upgrades = [];
 const benchByPos = new Map();
 for (const b of bench) {
   if (!b.pos) continue;
   if (!benchByPos.has(b.pos) || (b.vorp ?? -Infinity) < (benchByPos.get(b.pos).vorp ?? -Infinity)) benchByPos.set(b.pos, b);
 }
+
 const faByPos = new Map();
-for (const f of freeAgents) {
-  if (!f.pos || f.vorp == null) continue;
-  if (!faByPos.has(f.pos) || f.vorp > faByPos.get(f.pos).vorp) faByPos.set(f.pos, f);
+for (const pos of FA_POSITIONS) {
+  const pool = snapshot.pools?.[pos];
+  if (!pool || !pool.rows?.length) { degradedFields.push(`${pos} free-agent pool — scrape returned no rows, upgrades at ${pos} not evaluated`); continue; }
+  if (!pool.projHeaderFound) degradedFields.push(`${pos} free-agent pool — week-${week} projection column not found`);
+  const rows = pool.rows.map(enrich).filter(r => !isOut(r));
+  // The pool arrives sorted by week projection desc; VORP decides the add.
+  const ranked = rows.filter(r => r.vorp != null);
+  if (rows.slice(0, 5).some(r => r.vorp == null)) {
+    degradedFields.push(`${pos} — a top-5 free agent is absent from the rankings file (post-draft riser), so it has no VORP and was excluded rather than scored as zero`);
+  }
+  const top = ranked.sort((a, b) => b.vorp - a.vorp)[0];
+  if (top) faByPos.set(pos, top);
 }
+
+const upgrades = [];
 for (const [pos, weakest] of benchByPos) {
   const bestFa = faByPos.get(pos);
   if (bestFa && weakest.vorp != null && bestFa.vorp - weakest.vorp > 5) {
     upgrades.push({ pos, drop: weakest, add: bestFa, delta: +(bestFa.vorp - weakest.vorp).toFixed(1) });
   }
 }
-if (freeAgents.some(f => f.vorp == null)) {
-  degradedFields.push('some free agents not present in the rankings file (rookies/waiver-only adds) — excluded from upgrade comparison, not scored as zero');
-}
+upgrades.sort((a, b) => b.delta - a.delta);
 
 // --- Report ---
+const f = n => (n == null ? 'n/a' : n.toFixed(2));
 const lines = [];
 lines.push(`# Team check — ${today}${week ? ` (Week ${week})` : ''}`);
 lines.push('');
 lines.push(rankingsPath ? `Rankings source: \`${rankingsPath}\`` : '**Degraded: no rankings file found.**');
 lines.push('');
+
 lines.push('## Lineup health');
 if (swapNeeded.length === 0) lines.push('No starters flagged OUT/bye this week.');
 for (const s of swapNeeded) {
-  lines.push(`- **${s.slot}: ${s.out.name}** — ${s.reason}. ${s.replacement ? `Suggest **${s.replacement.name}** (${s.replacement.pos}, proj ${s.replacement.proj ?? 'n/a'}) from bench.` : '_No eligible bench replacement found — check waivers._'}`);
+  lines.push(`- **${s.slot}: ${s.out.name}** — ${s.reason}. ${s.replacement ? `Suggest **${s.replacement.name}** (${s.replacement.pos}, proj ${f(s.replacement.proj)}) from bench.` : '_No eligible bench replacement found — check waivers._'}`);
 }
 if (watch.length) {
   lines.push('');
   lines.push('**Monitor before kickoff (Questionable):** ' + watch.map(w => w.name).join(', '));
 }
 lines.push('');
-lines.push('## Waiver-wire upgrades');
-if (upgrades.length === 0) lines.push('No bench position is significantly behind the best available free agent.');
-for (const u of upgrades) {
-  lines.push(`- **${u.pos}:** drop **${u.drop.name}** (VORP ${u.drop.vorp.toFixed(1)}) → add **${u.add.name}** (VORP ${u.add.vorp.toFixed(1)}, Δ${u.delta}). \`https://football.fantasysports.yahoo.com${u.add.addPath}\``);
+
+lines.push('## Start/sit');
+lines.push(`Current starters project **${f(currentProj)}**; best legal lineup projects **${f(bestProj)}** (${bestProj - currentProj >= 0 ? '+' : ''}${f(bestProj - currentProj)}).`);
+lines.push('');
+if (startSit.length === 0) {
+  lines.push(`No bench player outprojects an eligible starter by ≥${startSitMin} pts.`);
+} else {
+  for (const s of startSit) {
+    const q = WATCH_STATUSES.has(s.in.status || '') ? ` _(${s.in.status} — confirm before kickoff)_` : '';
+    lines.push(`- **${s.slot}:** start **${s.in.name}** (${s.in.team ?? '?'} ${s.in.pos ?? '?'}, proj ${f(s.in.proj)}${s.in.opp ? `, ${s.in.opp}` : ''}) over **${s.out.name}** (proj ${f(s.out.proj)}${s.out.opp ? `, ${s.out.opp}` : ''}) — **+${f(s.gain)}**${q}`);
+  }
 }
+lines.push('');
+
+lines.push('## Waiver-wire upgrades');
+if (upgrades.length === 0) {
+  const scanned = FA_POSITIONS.filter(p => snapshot.pools?.[p]?.rows?.length).join('/');
+  lines.push(`No bench position is significantly behind the best available free agent (scanned best-available at ${scanned || 'no positions'}).`);
+}
+for (const u of upgrades) {
+  const url = u.add.addPath ? new URL(u.add.addPath, config.league.url).href : 'n/a';
+  lines.push(`- **${u.pos}:** drop **${u.drop.name}** (VORP ${u.drop.vorp.toFixed(1)}) → add **${u.add.name}** (VORP ${u.add.vorp.toFixed(1)}, Δ${u.delta}; week proj ${f(u.add.proj)}). ${url}`);
+}
+lines.push('');
+lines.push('_K/DEF streaming is not covered here — use `node optimize-lineup.mjs --stream K,DEF`._');
+
 if (degradedFields.length) {
   lines.push('');
   lines.push('## Degraded fields');
-  degradedFields.forEach(d => lines.push(`- ${d}`));
+  [...new Set(degradedFields)].forEach(d => lines.push(`- ${d}`));
 }
 const report = lines.join('\n') + '\n';
 
+if (!dryRun) {
+  mkdirSync('data', { recursive: true });
+  writeFileSync(cachePath, JSON.stringify(snapshot, null, 2));
+}
 mkdirSync('reports', { recursive: true });
 const reportPath = `reports/${today}-team-check.md`;
 if (!dryRun) writeFileSync(reportPath, report);

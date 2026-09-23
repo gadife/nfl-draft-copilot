@@ -61,8 +61,8 @@ These are hard rules. The first three each come from a specific failure on 2026-
 | `node mock.mjs --strategy <s>` | `mocks/<run>/report.md` |
 | `node advise.mjs --avail … --roster … --pick N --next M` | **the draft-night deliverable** — prints top candidates + wait-cost |
 | `node check-lineup.mjs` / `node check-fa.mjs` | read-only live scrapes: current starting lineup, free-agent pool |
-| `node weekly-check.mjs [--week N] [--from-cache]` | `reports/<date>-team-check.md` — **in-season deliverable** (`manage-team` skill): lineup injury/bye flags + waiver upgrades, advisory only |
-| `node optimize-lineup.mjs [--week N] [--stream K,DEF]` | `reports/<date>-week<N>-optimize.md` — the start/sit half `weekly-check.mjs` omits: projection-optimal lineup, plus K/DEF streaming |
+| `node weekly-check.mjs [--week N] [--from-cache] [--startsit-min N]` | `reports/<date>-team-check.md` — **in-season deliverable** (`manage-team` skill): lineup injury/bye flags, start/sit swaps, and waiver upgrades, advisory only |
+| `node optimize-lineup.mjs [--week N] [--stream K,DEF]` | `reports/<date>-week<N>-optimize.md` — full projection table and **K/DEF streaming**, which `weekly-check.mjs` leaves out (it compares free agents to the incumbent starter, not the weakest bench player) |
 | `node week-review.mjs [--week N]` | `reports/<date>-week<N>-review.md` — post-week result: actual vs projected, bench misses, league-wide scoring rank |
 | `./connect-chrome.sh` | nothing — binds the chrome-devtools daemon to the user's already-running, logged-in Chrome. Run before any browser-driven command |
 
@@ -112,8 +112,22 @@ Once the draft is done, the working mode shifts from "select a strategy" to
 - `weekly-check.mjs` is the deliverable (parallel to `advise.mjs` on draft
   night) — reads the live lineup and free-agent pool, cross-references
   against the latest `data/rankings-<date>.json` by Yahoo player id, flags
-  bye/injury issues with a bench replacement, and surfaces waiver upgrades
+  bye/injury issues with a bench replacement, names start/sit swaps where a
+  healthy bench player outprojects a starter, and surfaces waiver upgrades
   where the VORP gap is real.
+- **Two metrics, two jobs, don't mix them**: a *week projection* decides
+  start/sit, *season VORP* decides an add/drop. They disagree often — a free
+  agent can outproject your bench WR this week and still be the worse roster
+  player. Gate adds on VORP.
+- `lib/yahoo-scrape.mjs` holds the shared header-text-based DOM scrapers and
+  the projection-optimal lineup solver used by both `weekly-check.mjs` and
+  `optimize-lineup.mjs`. Yahoo's tables use a two-row `thead` whose last row
+  aligns with `tbody` — **look columns up by header text, never by a fixed
+  index** (see `research/dom-contract.md`).
+- **Scan the free-agent pool per position** (`pos=RB`, `pos=WR`, …), never
+  once with `pos=O`: a single combined page returns ~25 rows off an ambiguous
+  rank sort and silently omitted *every RB* in week 3, which made "no waiver
+  upgrades" an unevidenced claim rather than a finding.
 - **Advisory only, same as draft night was manager-clicks-I-advise.** Never
   submit an add/drop or lineup swap without the user explicitly confirming
   first — this is "anything touching the real league" from the unattended-run
