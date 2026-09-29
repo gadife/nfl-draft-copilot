@@ -61,7 +61,7 @@ These are hard rules. The first three each come from a specific failure on 2026-
 | `node mock.mjs --strategy <s>` | `mocks/<run>/report.md` |
 | `node advise.mjs --avail … --roster … --pick N --next M` | **the draft-night deliverable** — prints top candidates + wait-cost |
 | `node check-lineup.mjs` / `node check-fa.mjs` | read-only live scrapes: current starting lineup, free-agent pool |
-| `node weekly-check.mjs [--week N] [--from-cache] [--startsit-min N]` | `reports/<date>-team-check.md` — **in-season deliverable** (`manage-team` skill): lineup injury/bye flags, start/sit swaps, and waiver upgrades, advisory only |
+| `node weekly-check.mjs [--week N] [--from-cache] [--startsit-min N] [--trend-min N] [--trend-pages N] [--no-trends]` | `reports/<date>-team-check.md` — **in-season deliverable** (`manage-team` skill): lineup injury/bye flags, start/sit swaps, waiver upgrades, and the ownership trend (rising available players), advisory only |
 | `node optimize-lineup.mjs [--week N] [--stream K,DEF]` | `reports/<date>-week<N>-optimize.md` — full projection table and **K/DEF streaming**, which `weekly-check.mjs` leaves out (it compares free agents to the incumbent starter, not the weakest bench player) |
 | `node week-review.mjs [--week N]` | `reports/<date>-week<N>-review.md` — post-week result: actual vs projected, bench misses, league-wide scoring rank |
 | `./connect-chrome.sh` | nothing — binds the chrome-devtools daemon to the user's already-running, logged-in Chrome. Run before any browser-driven command |
@@ -124,6 +124,19 @@ Once the draft is done, the working mode shifts from "select a strategy" to
   `optimize-lineup.mjs`. Yahoo's tables use a two-row `thead` whose last row
   aligns with `tbody` — **look columns up by header text, never by a fixed
   index** (see `research/dom-contract.md`).
+- **Ownership trend is a third metric with a third job.** Yahoo's `% Ros`
+  column carries a delta (`21% (+2)`) **only** in the Research stat view
+  (`stat1=R_O`), and that view carries no week projection — so the two are
+  separate page loads per position, and there is no single page with both.
+  The delta measures what other managers actually did, which makes it the
+  right tool for *discovering* a name the rankings file is too old to score
+  and the wrong tool for deciding whether to add him. It orders attention; it
+  never enters the gate. Yahoo does not document the window the delta covers,
+  so don't claim one.
+- **Roster Status is part of the recommendation, not decoration.** The pool and
+  trend scrapes both read it now: `FA` is a first-come free add, `W (Sep 30)`
+  is a rolling-priority waiver claim with its own deadline. Report which one,
+  and never infer it from today's date.
 - **Scan the free-agent pool per position** (`pos=RB`, `pos=WR`, …), never
   once with `pos=O`: a single combined page returns ~25 rows off an ambiguous
   rank sort and silently omitted *every RB* in week 3, which made "no waiver

@@ -37,6 +37,12 @@ This drives the logged-in Chrome tab (via `lib/cdp.mjs`, same mechanism as
 - scan the free-agent pool **per position** at QB/RB/WR/TE, each sorted by
   that week's projection (K/DEF streaming isn't covered here — point at
   `optimize-lineup.mjs --stream K,DEF` rather than guessing)
+- read the **ownership trend** for available players at each position: the
+  change in % rostered across all Yahoo leagues, from the Research stat view
+  (`stat1=R_O`), which is the only view that renders the delta. Controlled by
+  `--trend-min` (default 2 points of movement), `--trend-pages` (default 2
+  pages of 25, sorted by % rostered desc), `--no-trends` to skip the extra
+  page loads
 - cross-reference both against the latest `data/rankings-<date>.json` by
   Yahoo player id (never by display name — see "Player identity" in
   `CLAUDE.md`; the script reads `data-ys-playerid`/`apid` directly)
@@ -81,6 +87,17 @@ content —
   gate is **season VORP, not week projection**: a free agent can outproject a
   bench player this week and still be the worse add. If you quote a week
   projection to justify an add, you're using the wrong metric.
+- **Ownership trend**: this is a *discovery* list, not a recommendation list.
+  Its job is to catch the name the rankings file is too old to know about —
+  so the entries worth raising are the ones marked **no VORP**, plus anyone
+  whose movement is large relative to the rest of the list. Do **not** argue
+  for an add from the trend alone; the gate is still season VORP, and a player
+  can be the most-added in Yahoo and still be worse than your worst bench
+  player. If every riser has a bad VORP, the honest read is "the league is
+  churning, nothing here beats what we have", and you should say that.
+  Also pass on the **roster status**: a waiver claim spends rolling priority
+  and resolves at its deadline, a free agent is first-come — different
+  decisions, and the report labels each one.
 - **Cross-check the "nothing to do" cases.** "No upgrades available" is only
   worth saying if the scan had the coverage to support it — glance at the
   per-position row counts in `data/team-check-latest.json` (`pools`) before

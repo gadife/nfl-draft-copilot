@@ -9,7 +9,7 @@
 // lib/yahoo-scrape.mjs.
 import { ensureYahooPage } from './lib/cdp.mjs';
 import {
-  scrapeRoster, scrapePool, optimalLineup, pairSwaps,
+  scrapeRoster, scrapePool, scrapeTrends, optimalLineup, pairSwaps,
   OUT_STATUSES, WATCH_STATUSES,
 } from './lib/yahoo-scrape.mjs';
 import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -26,11 +26,19 @@ const dryRun = args.includes('--dry-run');
 // Below this projected gain a start/sit swap is inside the noise floor of
 // Yahoo's own weekly projections, so it is not worth naming.
 const startSitMin = Number(argVal('--startsit-min', '2'));
+// Ownership trend: how many 25-row pages of the % rostered leaderboard to walk
+// per position, and the smallest weekly % gain worth naming. 1 point of
+// movement is one manager in a hundred and reads as noise.
+const trendPages = Number(argVal('--trend-pages', '2'));
+const trendMin = Number(argVal('--trend-min', '2'));
+const withTrends = !args.includes('--no-trends');
+// Keep the trend section readable; the full list is in the cache file.
+const TREND_SHOW = 12;
 
 const teamId = 12; // matches check-lineup.mjs / optimize-lineup.mjs for this league
 const today = new Date().toISOString().slice(0, 10);
 const cachePath = 'data/team-check-latest.json';
-const CACHE_SCHEMA = 2;
+const CACHE_SCHEMA = 3;
 // Offense only. K/DEF streaming is intentionally out of scope here — it lives
 // in `optimize-lineup.mjs --stream K,DEF`, which compares against the
 // incumbent starter rather than the weakest bench player.
@@ -56,7 +64,12 @@ function fetchLive(week) {
   const resolvedWeek = week ?? roster.week;
   const pools = {};
   for (const pos of FA_POSITIONS) pools[pos] = scrapePool(config.league.url, pos, resolvedWeek);
-  return { schema: CACHE_SCHEMA, fetchedAt: new Date().toISOString(), week: resolvedWeek, roster, pools };
+  // Separate pass: the ownership delta only exists in the Research stat view,
+  // which in turn carries no week projection. Two views, two loads per
+  // position — there is no single page that has both.
+  const trends = {};
+  if (withTrends) for (const pos of FA_POSITIONS) trends[pos] = scrapeTrends(config.league.url, pos, trendPages);
+  return { schema: CACHE_SCHEMA, fetchedAt: new Date().toISOString(), week: resolvedWeek, roster, pools, trends };
 }
 
 function loadSnapshot() {
@@ -78,13 +91,37 @@ if (!rankingsPath) degradedFields.push('rankings — no data/rankings-*.json fou
 const snapshot = loadSnapshot();
 const week = weekOverride ? +weekOverride : snapshot.week;
 
+// Ownership trend, indexed by Yahoo player id — the same key everything else
+// here joins on. Never by display name (CLAUDE.md, operating law 1).
+const trendById = new Map();
+if (withTrends) {
+  for (const pos of FA_POSITIONS) {
+    const t = snapshot.trends?.[pos];
+    if (!t || !t.rows?.length) { degradedFields.push(`${pos} ownership trend — scrape returned no rows, % rostered movement at ${pos} not evaluated`); continue; }
+    if (!t.rosHeaderFound) degradedFields.push(`${pos} ownership trend — the "% Ros" column was not found, deltas unavailable`);
+    for (const r of t.rows) if (r.id) trendById.set(String(r.id), r);
+  }
+} else {
+  degradedFields.push('ownership trend — skipped (--no-trends)');
+}
+
 // Position comes from the DOM first, rankings only as a fallback: a waiver add
 // that postdates the rankings file still needs to be slot-eligible.
-const enrich = r => ({
-  ...r,
-  pos: r.pos ?? rankById.get(String(r.id))?.pos ?? null,
-  vorp: rankById.get(String(r.id))?.vorp ?? null,
-});
+const enrich = r => {
+  const t = trendById.get(String(r.id));
+  return {
+    ...r,
+    pos: r.pos ?? t?.pos ?? rankById.get(String(r.id))?.pos ?? null,
+    vorp: rankById.get(String(r.id))?.vorp ?? null,
+    rosterStatus: r.rosterStatus ?? t?.rosterStatus ?? null,
+    rosPct: r.rosPct ?? t?.rosPct ?? null,
+    // Only the Research view measures this, so it stays null rather than 0
+    // when that pass was skipped or the column moved.
+    rosDelta: t?.rosDelta ?? null,
+    startPct: t?.startPct ?? null,
+    startDelta: t?.startDelta ?? null,
+  };
+};
 const lineup = (snapshot.roster.rows || []).filter(r => r.slot && r.slot !== 'IR').map(enrich);
 if (lineup.some(r => r.proj == null)) degradedFields.push('proj — missing for some roster rows');
 
@@ -149,6 +186,17 @@ for (const pos of FA_POSITIONS) {
   if (top) faByPos.set(pos, top);
 }
 
+// --- Ownership trend: available players the wider Yahoo population is adding ---
+// Deliberately NOT folded into the upgrade gate. This measures what other
+// managers did, not what a player is worth; its job is to surface names the
+// rankings file is too old to know about, which the VORP path drops on the
+// floor by design. See CLAUDE.md, "two metrics, two jobs".
+const risers = [...trendById.values()]
+  .filter(r => r.rosDelta != null && r.rosDelta >= trendMin)
+  .filter(r => !OUT_STATUSES.has(r.status || ''))
+  .map(r => ({ ...r, vorp: rankById.get(String(r.id))?.vorp ?? null }))
+  .sort((a, b) => b.rosDelta - a.rosDelta || (b.rosPct ?? 0) - (a.rosPct ?? 0));
+
 const upgrades = [];
 for (const [pos, weakest] of benchByPos) {
   const bestFa = faByPos.get(pos);
@@ -160,6 +208,23 @@ upgrades.sort((a, b) => b.delta - a.delta);
 
 // --- Report ---
 const f = n => (n == null ? 'n/a' : n.toFixed(2));
+const addUrl = p => (p ? new URL(p, config.league.url).href : null);
+// "+2" / "-1" / "flat"; null means the delta was never measured, which is not
+// the same as no movement and must not render as one.
+const delta = d => (d == null ? 'trend n/a' : d === 0 ? 'flat' : d > 0 ? `+${d}` : `${d}`);
+// "FA" is a first-come free add; "W (Sep 30)" is a waiver claim that runs on
+// rolling priority at its own deadline. Two different moves — always say which,
+// and never infer it from today's date.
+const claimNote = (st) => {
+  if (!st) return ' _(roster status n/a)_';
+  if (/^W\b/.test(st)) {
+    const until = st.replace(/^W\s*/, '').replace(/[()]/g, '').trim();
+    return ` _(waiver claim${until ? `, clears ${until}` : ''})_`;
+  }
+  if (/^FA\b/i.test(st)) return ' _(free agent — first come)_';
+  return ` _(${st})_`;
+};
+const ownNote = r => (r.rosPct == null ? '' : ` ${r.rosPct}% rostered (${delta(r.rosDelta)})`);
 const lines = [];
 lines.push(`# Team check — ${today}${week ? ` (Week ${week})` : ''}`);
 lines.push('');
@@ -196,8 +261,37 @@ if (upgrades.length === 0) {
   lines.push(`No bench position is significantly behind the best available free agent (scanned best-available at ${scanned || 'no positions'}).`);
 }
 for (const u of upgrades) {
-  const url = u.add.addPath ? new URL(u.add.addPath, config.league.url).href : 'n/a';
-  lines.push(`- **${u.pos}:** drop **${u.drop.name}** (VORP ${u.drop.vorp.toFixed(1)}) → add **${u.add.name}** (VORP ${u.add.vorp.toFixed(1)}, Δ${u.delta}; week proj ${f(u.add.proj)}). ${url}`);
+  const url = addUrl(u.add.addPath) ?? 'n/a';
+  lines.push(`- **${u.pos}:** drop **${u.drop.name}** (VORP ${u.drop.vorp.toFixed(1)}) → add **${u.add.name}** (VORP ${u.add.vorp.toFixed(1)}, Δ${u.delta}; week proj ${f(u.add.proj)}).${ownNote(u.add) ? ownNote(u.add) + '.' : ''}${claimNote(u.add.rosterStatus)} ${url}`);
+}
+lines.push('');
+
+lines.push('## Ownership trend — available players being added');
+lines.push('');
+lines.push('_Advisory. This orders attention; it does **not** gate an add — season VORP still does. Yahoo publishes the change in % rostered across its leagues without documenting the window it covers._');
+lines.push('');
+if (!withTrends) {
+  lines.push('_Skipped (`--no-trends`)._');
+} else if (risers.length === 0) {
+  // Report the window that was actually read, not the one that was requested —
+  // "nobody is rising" is only evidence if the scan had the coverage.
+  const scanned = FA_POSITIONS
+    .map(p => [p, snapshot.trends?.[p]?.rows?.length ?? 0])
+    .filter(([, n]) => n > 0);
+  lines.push(scanned.length === 0
+    ? `No position was scanned for ownership movement — see "Degraded fields".`
+    : `No available player gained ≥${trendMin}% rostered, scanning by % rostered desc: ${scanned.map(([p, n]) => `${p} ${n}`).join(', ')}.`);
+} else {
+  for (const r of risers.slice(0, TREND_SHOW)) {
+    const vorp = r.vorp != null
+      ? `VORP ${r.vorp.toFixed(1)}`
+      : '**no VORP** — postdates the rankings file, so the waiver gate above cannot see him';
+    const started = r.startPct == null ? '' : `, started ${r.startPct}% (${delta(r.startDelta)})`;
+    const depth = r.depthChart ? `, ${r.depthChart}` : '';
+    const url = addUrl(r.addPath);
+    lines.push(`- **${r.pos ?? '?'} ${r.name}** (${r.team ?? '?'}${depth}) — ${r.rosPct}% rostered **${delta(r.rosDelta)}**${started} · ${vorp}${claimNote(r.rosterStatus)}${url ? ` · ${url}` : ''}`);
+  }
+  if (risers.length > TREND_SHOW) lines.push(`- _…and ${risers.length - TREND_SHOW} more at ≥${trendMin}%; full list in \`${cachePath}\`._`);
 }
 lines.push('');
 lines.push('_K/DEF streaming is not covered here — use `node optimize-lineup.mjs --stream K,DEF`._');
