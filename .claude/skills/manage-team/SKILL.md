@@ -3,7 +3,7 @@ name: manage-team
 description: |
   In-season management for the fantasy team configured in config.json. Run
   before each week's games to check starting-lineup health (injuries, byes),
-  and scan free agents for upgrades over the weakest bench players. Use when
+  and scan free agents for add/drop moves judged on projected lineup points over the next three weeks. Use when
   the user asks to check their team/roster/lineup before games, asks "is my
   team set", asks about injuries or byes for their roster, or asks to look
   for waiver-wire / free-agent pickups during the season.
@@ -21,90 +21,91 @@ for upgrades. It is advisory, like `advise.mjs` was on draft night — it reads
 and recommends, it does not transact, unless the user has just explicitly
 told you to.
 
+## 0. Close the loop on last week first
+
+Before looking at this week, run the review for the week that just finished if
+`reports/` has none for it:
+
+```
+node week-review.mjs --week <last completed week>
+```
+
+Read three numbers: our score against the league median, points left on the
+bench, and the record/standing. This step was skipped from week 5 to week 10
+in 2026 and three straight losses went unexamined — the weekly check kept
+answering "is the lineup legal" while nobody asked "is the team good enough".
+If the score is below the league median two weeks running, the problem is the
+roster, not start/sit, and the answer is in "Roster shape", "Add/drop" and the
+trade market, not in another lineup swap.
+
 ## 1. Run the check
 
 ```
 node weekly-check.mjs
 ```
 
-This drives the logged-in Chrome tab (via `lib/cdp.mjs`, same mechanism as
-`check-lineup.mjs`/`check-fa.mjs`) to:
-- read the current week's starting lineup and bench, with each player's bye
-  week, injury designation, and week projection
-- name start/sit swaps: the projection-optimal legal lineup vs. the one
-  currently set, reported when a healthy bench player beats an eligible
-  starter by `--startsit-min` (default 2) projected points
-- scan the free-agent pool **per position** at QB/RB/WR/TE, each sorted by
-  that week's projection (K/DEF streaming isn't covered here — point at
-  `optimize-lineup.mjs --stream K,DEF` rather than guessing)
-- read the **ownership trend** for available players at each position: the
-  change in % rostered across all Yahoo leagues, from the Research stat view
-  (`stat1=R_O`), which is the only view that renders the delta. Controlled by
-  `--trend-min` (default 2 points of movement), `--trend-pages` (default 2
-  pages of 25, sorted by % rostered desc), `--no-trends` to skip the extra
-  page loads
-- cross-reference both against the latest `data/rankings-<date>.json` by
-  Yahoo player id (never by display name — see "Player identity" in
-  `CLAUDE.md`; the script reads `data-ys-playerid`/`apid` directly)
-- write `reports/<date>-team-check.md` and print it
+Run it **before the first kickoff of the week (Thursday)**, again Sunday
+morning, and Tuesday/Wednesday when waivers and next week's byes are the
+question. On 2026-11-19 nobody ran it before Thursday night: a 15.4-point RB
+sat on the bench and a bye-week WR sat in a starting slot until Friday.
 
-If you already ran it earlier today and just need to re-read the result
-(e.g. the user is asking a follow-up), use `node weekly-check.mjs --from-cache`
-to avoid re-hitting Yahoo. Re-run live (no flag) if it's a new day or the
-user reports something changed (a trade, a news update).
+It drives the logged-in Chrome tab (run `./connect-chrome.sh` first) and reads
+everything from **live Yahoo projections** — it no longer depends on
+`data/rankings-<date>.json`:
 
-If a section reports nothing and you want the fuller picture — the complete
-projection table, or K/DEF streaming — run
-`node optimize-lineup.mjs --week N --stream K,DEF`. It shares its scrapers and
-lineup solver with `weekly-check.mjs` (`lib/yahoo-scrape.mjs`), so the two
-never disagree about projections.
+- **Lineup health** — starters on a bye or OUT/IR, with the bench replacement,
+  or an explicit "this slot scores zero unless you add someone".
+- **Start/sit** — the best lineup still reachable. Players whose game has
+  kicked off are locked and listed with their actual points; the solver works
+  around them.
+- **Roster shape** — usable players per position for this week and the next
+  two, with SHORT/thin flags, surplus at one-slot positions (a third QB), and
+  an open IR slot that an injured bench player could move into.
+- **Add/drop** — any free agent paired with any droppable player, at all six
+  positions (K and DEF included), ranked by the change in projected
+  optimal-lineup points over `--horizon` weeks (default 3). Gate `--add-min`
+  (default 3 points). Moves are sequential. A waiver claim is never counted
+  for the current week; a free agent whose game has started scores 0 this week.
+- **Ownership trend** — discovery list only.
 
-**Data freshness:** the rankings file is from the pre-draft pipeline. If it's
-more than ~2 weeks old, waiver-wire names that emerged since (a breakout
-handcuff, a practice-squad call-up) won't have a VORP and will show up under
-"Degraded fields" instead of being silently scored as zero. That's expected,
-not a bug — mention it if it affects a recommendation. If it's gotten very
-stale, suggest re-running `node scrape-board.mjs && node rank.mjs` to refresh
-it (this now doubles as an in-season refresh, not just a pre-draft step).
+`--from-cache` re-renders without touching Yahoo. `--exclude <id,id>` removes
+free agents from the add search (the news veto, below).
 
 ## 2. Turn the report into a verdict, not a dump
 
-Don't paste the raw markdown at the user. Summarize like the draft-night
-deliverable did: a one-line bottom line, then only the sections that have
-content —
+Lead with a one-line bottom line, then only the sections with content.
 
-- **Lineup health**: any starter flagged OUT/Doubtful/IR or on a bye *this*
-  week, with the suggested bench replacement (already position-matched and
-  proj-sorted by the script). Questionable players are a "check before
-  kickoff" note, not an automatic bench.
-- **Start/sit**: the points sitting on the bench. This is usually the
-  largest single number in the report and the easiest to act on, so lead with
-  it when it's non-trivial. A Questionable player who still outprojects the
-  incumbent is a real recommendation *plus* a check-before-kickoff caveat —
-  give both, and name what to do if he's downgraded.
-- **Waiver upgrades**: only surface ones with a real gap (the script already
-  filters to VORP delta > 5) — don't manufacture urgency over noise. Note the
-  gate is **season VORP, not week projection**: a free agent can outproject a
-  bench player this week and still be the worse add. If you quote a week
-  projection to justify an add, you're using the wrong metric.
-- **Ownership trend**: this is a *discovery* list, not a recommendation list.
-  Its job is to catch the name the rankings file is too old to know about —
-  so the entries worth raising are the ones marked **no VORP**, plus anyone
-  whose movement is large relative to the rest of the list. Do **not** argue
-  for an add from the trend alone; the gate is still season VORP, and a player
-  can be the most-added in Yahoo and still be worse than your worst bench
-  player. If every riser has a bad VORP, the honest read is "the league is
-  churning, nothing here beats what we have", and you should say that.
-  Also pass on the **roster status**: a waiver claim spends rolling priority
-  and resolves at its deadline, a free agent is first-come — different
-  decisions, and the report labels each one.
-- **Cross-check the "nothing to do" cases.** "No upgrades available" is only
-  worth saying if the scan had the coverage to support it — glance at the
-  per-position row counts in `data/team-check-latest.json` (`pools`) before
-  repeating it back to the user as a finding.
+- **Research every player you are about to recommend adding, before you
+  recommend him.** Yahoo's projections lag the news: on 2026-11-20 the script's
+  third move was a WR Yahoo still projected at 11 points a week, three days
+  after reports he would miss multiple weeks. Web-search each suggested add
+  (and any starter with a status tag), then re-run
+  `node weekly-check.mjs --from-cache --exclude <ids>` so the next-best move
+  takes the vetoed one's place. Never tell the user to "check the news".
+- **Lineup health and start/sit**: give the exact swap. Questionable players
+  are a recommendation plus what to do if he is downgraded — and remember the
+  deadline is the *replacement's* kickoff, not the starter's.
+- **Roster shape**: read it a week ahead. A "thin" or "SHORT" flag for next
+  week is this week's waiver priority. Surplus at QB/TE is a trade chip first
+  and a drop second.
+- **Add/drop**: the number is lineup points over the horizon, so it already
+  prices byes and holes. "Keep value" above ~+15 means the player is worth
+  more than anything free at his position — shop him before dropping him.
+  State FA (first come) versus waiver claim (rolling priority, clears on its
+  date) for every add.
+- **When nothing clears the gate, say what that means.** If the team is also
+  scoring below the league median, the wire cannot fix it and the honest
+  recommendation is a trade. Check `${config.league.url}/settings` for the
+  trade end date and say how many days are left.
+- **Standings context**: give the record, the gap to the last playoff seed,
+  and the weeks remaining. A team two games out needs variance and upside; a
+  team holding a seed needs floor.
+- **Cross-check "nothing to do".** It is only a finding if the scan had
+  coverage — the report prints how many free agents were evaluated per
+  position.
 
-If nothing needs attention, say that plainly and briefly. A quiet week is a
-valid outcome.
+`node optimize-lineup.mjs --week N` still prints the full projection table;
+its K/DEF streaming is now also covered by the add/drop section above.
 
 ## 3. Never transact without an explicit go-ahead
 
@@ -148,10 +149,8 @@ first: anything touching the real league." Concretely:
 
 ## Cadence
 
-This skill doesn't schedule itself. It's meant to be invoked once per
-game-window per week — practically, Thursday morning (TNF starters),
-Sunday morning (the bulk of the slate), and Monday morning (MNF) — either by
-the user asking, or by the user wiring it to `/loop` or a cron job that fires
-before those windows. If the user asks for it to run automatically, point
-them at `/loop` rather than trying to self-schedule from inside a skill
-invocation.
+Three touches a week, every week: **Tuesday/Wednesday** (review last week,
+waivers, next week's byes), **Thursday before kickoff** (lineup), **Sunday
+morning** (inactives). This skill does not schedule itself — if the user wants
+it to fire unprompted, set it up with `/loop` or a scheduled task rather than
+relying on someone remembering.

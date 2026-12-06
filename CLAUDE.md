@@ -31,7 +31,7 @@ instead, and use a generic placeholder in anything static.
 
 ## The league
 
-12 teams · snake · half-PPR (0.5/reception) · fractional and negative points both ON · 1-minute pick clock.
+12 teams · snake · full PPR (1/reception, per `config.json`, re-verified 2026-09-02) · fractional and negative points both ON · 1-minute pick clock.
 Roster: QB, WR, WR, RB, RB, TE, W/R/T, K, DEF + 6 BN + **2 IR** → 15 drafted rounds.
 Playoffs weeks 16–17. **NFL byes end after week 14, so byes cannot collide with the playoffs** — do not conflate the two.
 
@@ -61,8 +61,8 @@ These are hard rules. The first three each come from a specific failure on 2026-
 | `node mock.mjs --strategy <s>` | `mocks/<run>/report.md` |
 | `node advise.mjs --avail … --roster … --pick N --next M` | **the draft-night deliverable** — prints top candidates + wait-cost |
 | `node check-lineup.mjs` / `node check-fa.mjs` | read-only live scrapes: current starting lineup, free-agent pool |
-| `node weekly-check.mjs [--week N] [--from-cache] [--startsit-min N] [--trend-min N] [--trend-pages N] [--no-trends]` | `reports/<date>-team-check.md` — **in-season deliverable** (`manage-team` skill): lineup injury/bye flags, start/sit swaps, waiver upgrades, and the ownership trend (rising available players), advisory only |
-| `node optimize-lineup.mjs [--week N] [--stream K,DEF]` | `reports/<date>-week<N>-optimize.md` — full projection table and **K/DEF streaming**, which `weekly-check.mjs` leaves out (it compares free agents to the incumbent starter, not the weakest bench player) |
+| `node weekly-check.mjs [--week N] [--from-cache] [--horizon N] [--add-min N] [--exclude id,id] [--startsit-min N] [--no-trends]` | `reports/<date>-team-check.md` — **in-season deliverable** (`manage-team` skill): lineup health, lock-aware start/sit, roster shape for the next 3 weeks, add/drop moves at all six positions ranked by projected lineup points gained, ownership trend. Advisory only |
+| `node optimize-lineup.mjs [--week N] [--stream K,DEF]` | `reports/<date>-week<N>-optimize.md` — full projection table for one week, plus a K/DEF streaming table (the add/drop section of `weekly-check.mjs` now covers K/DEF too) |
 | `node week-review.mjs [--week N]` | `reports/<date>-week<N>-review.md` — post-week result: actual vs projected, bench misses, league-wide scoring rank |
 | `./connect-chrome.sh` | nothing — binds the chrome-devtools daemon to the user's already-running, logged-in Chrome. Run before any browser-driven command |
 
@@ -110,15 +110,30 @@ Once the draft is done, the working mode shifts from "select a strategy" to
 `.claude/skills/manage-team/SKILL.md`; the summary:
 
 - `weekly-check.mjs` is the deliverable (parallel to `advise.mjs` on draft
-  night) — reads the live lineup and free-agent pool, cross-references
-  against the latest `data/rankings-<date>.json` by Yahoo player id, flags
-  bye/injury issues with a bench replacement, names start/sit swaps where a
-  healthy bench player outprojects a starter, and surfaces waiver upgrades
-  where the VORP gap is real.
-- **Two metrics, two jobs, don't mix them**: a *week projection* decides
-  start/sit, *season VORP* decides an add/drop. They disagree often — a free
-  agent can outproject your bench WR this week and still be the worse roster
-  player. Gate adds on VORP.
+  night). It reads the live lineup, the free-agent pool and Yahoo's own
+  week-by-week and rest-of-season projections, all joined on Yahoo player id.
+- **The add/drop gate is projected lineup points, not season VORP** (changed
+  2026-11-20). A move is worth the change in the projected optimal lineup
+  over the next three weeks, for any free agent paired with any droppable
+  player, K and DEF included. The old gate — season VORP from a rankings file,
+  weakest bench player versus a free agent *at the same position* — could not
+  see a hole, a bye, or a wasted bench spot, and it ran on a file that was a
+  month stale. It presided over a roster with three QBs and one healthy WR
+  while reporting "no upgrades". `data/rankings-<date>.json` is a draft-mode
+  artifact; do not gate in-season moves on it.
+- **Week projection still decides start/sit; rest-of-season projection
+  (`S_PSR_<season>`) decides whether a player is worth keeping.** "Keep value"
+  is his rest-of-season projection minus the best free agent's at his
+  position.
+- **Yahoo's projections lag injury news.** Research every suggested add before
+  recommending it, and veto with `--exclude`.
+- **Review every completed week** (`week-review.mjs`) before working on the
+  next one, and judge the team against the league median, not against its own
+  projection. Below median twice running means the roster is the problem —
+  go to the trade market while it is open (`/settings` has the trade end date).
+- **A player whose game has kicked off is locked** (his row loses its slot
+  `<select>`). The first check of the week has to happen before Thursday's
+  kickoff.
 - `lib/yahoo-scrape.mjs` holds the shared header-text-based DOM scrapers and
   the projection-optimal lineup solver used by both `weekly-check.mjs` and
   `optimize-lineup.mjs`. Yahoo's tables use a two-row `thead` whose last row
@@ -156,9 +171,6 @@ Once the draft is done, the working mode shifts from "select a strategy" to
 - Does not carry over: the queue invariant, on-clock budget, and determinism/
   seeded-RNG rules are draft-clock-specific and don't apply once the draft is
   over.
-- Rankings go stale in-season (new waiver names won't have a VORP yet) —
-  re-running `scrape-board.mjs` + `rank.mjs` periodically during the season is
-  a legitimate refresh now, not just a pre-draft step.
 
 ## Precedents
 

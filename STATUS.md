@@ -1,7 +1,62 @@
 # STATUS — read this first
 
-Last updated: 2026-08-21 (evening). Draft is **Wed Sep 2 2026, 8:00pm EDT** — check
-the countdown before planning; this file may be stale.
+Last updated: 2026-12-05. **The draft is over; the project is in
+season-management mode.** Everything below the "Draft mode (historical)" line
+is pre-draft history.
+
+## Season state (2026-12-05, week 13 in progress)
+
+- Record **6-6, 7th of 12**. Four teams make the playoffs (weeks 16–17); the
+  seeds are 9-3, 9-3, 8-4, 8-4. Three regular-season games left (weeks 13–15),
+  two games back. The standings table orders tied records by points-for, where
+  we trail both 8-4 teams by 160+, so the path is winning out plus an 8-4 team
+  losing all three.
+- **The trade deadline passed on 2026-11-28.** The wire and the lineup are the
+  only levers left. Waivers: continual rolling list.
+- Week 11: lost, 73.9 (12th of 12). Week 12: won, 123.9 (7th of 12, league
+  median 127.0). Below the median two weeks running — still a roster-quality
+  problem, not a start/sit problem.
+- Roster moves on 2026-12-05: dropped Courtland Sutton, moved RJ Harvey from
+  the IR slot to the bench after Denver activated him. Two QBs now, not three.
+  Nacua's season is over (MCL surgery); he sits in an IR slot at no cost and
+  the second IR slot is open.
+- Next: week 14 DEF swap after the week 13 games (our DEF projects 5.2 against
+  a free agent's 8.8). Re-check with fresh projections before making it.
+
+## What changed on 2026-11-20 (retrospective)
+
+- `weekly-check.mjs` rewritten: add/drop gate is now projected lineup points
+  over the next 3 weeks from live Yahoo projections, all six positions, any
+  add against any drop. No dependency on the rankings file.
+- Lock-aware start/sit, a roster-shape table with bye/injury lookahead,
+  surplus and open-IR-slot flags, `--exclude` for news vetoes.
+- Fixed: IR status code not recognised as out; bye rows shifting the
+  projection column in `week-review.mjs`; "clear edge" wording when we were
+  the underdog.
+- Process: review every completed week; first check before Thursday kickoff;
+  research every suggested add. See `.claude/skills/manage-team/SKILL.md`.
+
+## Open
+
+- Nothing schedules the weekly check. It is run when someone asks.
+- `optimize-lineup.mjs` defaults to `--week 2` and is not lock-aware.
+- The add/drop horizon scores a free agent 0 in any week he is outside that
+  week's top 25 at his position — a lower bound, by design.
+- `weekly-check.mjs` does not flag a player sitting in an IR slot who is no
+  longer IR-eligible (found 2026-12-05: Harvey, Questionable, in IR). It only
+  flags the reverse — an open IR slot an injured bench player could use.
+- The add/drop gate prices a swap made today across the whole horizon, so it
+  cannot see "keep this DEF this week, swap next week". Read the week-ahead
+  K/DEF projections by hand on Tuesday.
+- `roster-move.mjs --lineup` does not check bench capacity: an IR → BN move
+  with a full bench passes `--dry-run` and Yahoo rejects it with `Error #160`.
+  Its `{"ok":true}` line means the form was sent, not that Yahoo accepted it.
+
+---
+
+# Draft mode (historical)
+
+Last updated: 2026-08-21 (evening). Draft was **Wed Sep 2 2026, 8:00pm EDT**.
 
 ## Where things stand
 

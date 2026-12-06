@@ -45,12 +45,15 @@ const SCRAPE = `async () => {
       if (!link) continue;
       const id = link.getAttribute('data-ys-playerid')
         || (link.href.match(/players\\/(\\d+)/) || [])[1] || null;
-      const tds = Array.from(tr.querySelectorAll('td'));
+      // Expand colspans: a bye row collapses its game columns into one "Bye"
+      // cell, which shifted Proj Pts onto a % column (a benched bye player
+      // "projected" 96.00 in the week 10 review).
+      const tds = Array.from(tr.querySelectorAll('td')).flatMap(td => Array(Math.max(1, td.colSpan || 1)).fill(td));
       // The header row and the body row share a column count, so the same
       // index applies to both; the slot is whatever the row declares.
       const slot = (tr.getAttribute('data-pos') || txt(tds[0]?.textContent)).replace(/_/g, '/');
       const cell = txt(link.closest('td')?.textContent || tr.textContent);
-      const posTeam = (cell.match(/([A-Za-z]{2,3})\\s*-\\s*([A-Za-z/]+)/) || []);
+      const posTeam = (cell.match(/([A-Za-z]{2,3})\\s+-\\s+([A-Za-z/]+)/) || []);
       rows.push({
         id,
         name: link.getAttribute('title') || txt(link.textContent),
@@ -196,7 +199,7 @@ if (myScore != null && oppScore != null) {
   const verdict = myScore > oppScore ? 'WIN' : myScore < oppScore ? 'LOSS' : 'TIE';
   L.push(`**Matchup:** ${verdict} ${f(myScore)} – ${f(oppScore)} vs ${oppTeam?.name ?? 'opponent'}` +
     (record ? ` · record ${record[1]}, ${record[2]} in the league.` : '.'));
-  if (mu.projs?.length === 2) L.push(`Pre-week projections had it ${f(mu.projs[0])} – ${f(mu.projs[1])} — a ${Math.abs(mu.projs[0] - mu.projs[1]) < 3 ? 'coin flip' : 'clear edge'} on paper.`);
+  if (mu.projs?.length === 2) L.push(`Pre-week projections had it ${f(mu.projs[0])} – ${f(mu.projs[1])} — ${Math.abs(mu.projs[0] - mu.projs[1]) < 3 ? 'a coin flip' : mu.projs[0] > mu.projs[1] ? 'us favored' : 'us the underdog'} on paper.`);
   L.push('');
 }
 

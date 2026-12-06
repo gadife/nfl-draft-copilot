@@ -9,6 +9,12 @@
 // STATUS, verified 2026-09-23 (week 3):
 //   --lineup  : the POST works, but the harness safety classifier blocks the
 //               submit step. Run it yourself with a `!` prefix.
+//               Fixed 2026-09-25: the legality check counted only players with
+//               a <select>, so once a starter's game kicked off (Yahoo drops
+//               his <select>) it saw a short lineup and refused with a bogus
+//               "not legal". It now also counts locked starters read from
+//               tr[data-pos]. Symptom was "needs [.. WR, WR], would be [.. WR]"
+//               on the Friday after Thursday night football.
 //   --add/--drop : DOES NOT WORK. Two mechanisms were tried and both failed
 //               for technical reasons, NOT a classifier block:
 //                 1. clicking a label-matched submit button -- Yahoo's confirm
@@ -78,8 +84,18 @@ if (lineupArg) {
       options: [...s.options].map(o => o.value),
       name: (s.closest('tr')?.querySelector('a.name')?.textContent || '').trim(),
     }));
+    // Players whose game has kicked off are locked: Yahoo renders their row
+    // WITHOUT a <select>, so they are invisible in form.elements. They still
+    // occupy their starting slot, so the legality check has to count them or
+    // it reports a bogus "not legal" every week after Thursday night.
+    const locked = [...document.querySelectorAll('table tr[data-pos]')]
+      .filter(tr => !tr.querySelector('select'))
+      .map(tr => {
+        const a = tr.querySelector('a.name[data-ys-playerid]');
+        return a ? { id: a.getAttribute('data-ys-playerid'), slot: (tr.getAttribute('data-pos') || '').replace(/_/g, '/'), name: a.textContent.trim() } : null;
+      }).filter(Boolean);
     const wk = f.querySelector('input[name=week]')?.value ?? null;
-    return JSON.stringify({ url: location.href, week: wk, selects });
+    return JSON.stringify({ url: location.href, week: wk, selects, locked });
   }`);
   if (current.err) throw new Error(current.err);
 
@@ -87,18 +103,29 @@ if (lineupArg) {
   const problems = [];
   for (const [id, slot] of want) {
     const s = byId.get(id);
-    if (!s) { problems.push(`player ${id} has no lineup select on this page (not on the roster, or IR)`); continue; }
+    if (!s) {
+      const lk = (current.locked ?? []).find(r => r.id === id);
+      problems.push(lk
+        ? `${lk.name} (${id}) is locked — his game has already kicked off, so his slot cannot change`
+        : `player ${id} has no lineup select on this page (not on the roster, or IR)`);
+      continue;
+    }
     if (!s.options.includes(slot)) problems.push(`${s.name} (${id}) cannot play ${slot} — allowed: ${s.options.join('/')}`);
   }
 
   // Validate the FULL resulting assignment, not just the changed rows: Yahoo
   // rejects an illegal lineup, and a half-applied swap is worse than none.
-  const final = new Map(current.selects.map(s => [s.id, s.value]));
+  const final = new Map([
+    ...(current.locked ?? []).map(r => [r.id, r.slot]),
+    ...current.selects.map(s => [s.id, s.value]),
+  ]);
   for (const [id, slot] of want) if (byId.has(id)) final.set(id, slot);
   const need = config.roster.starters.map(s => s.replace(/_/g, '/')).sort();
   const got = [...final.values()].filter(v => v !== 'BN' && v !== 'IR').sort();
   if (need.join() !== got.join()) {
-    problems.push(`resulting lineup is not legal — needs [${need.join(', ')}], would be [${got.join(', ')}]`);
+    const lockedNote = (current.locked ?? []).filter(r => r.slot !== 'BN' && r.slot !== 'IR');
+    problems.push(`resulting lineup is not legal — needs [${need.join(', ')}], would be [${got.join(', ')}]`
+      + (lockedNote.length ? ` (counting locked starters: ${lockedNote.map(r => `${r.name} ${r.slot}`).join(', ')})` : ''));
   }
 
   const changes = [...want].filter(([id]) => byId.has(id) && byId.get(id).value !== want.get(id))
